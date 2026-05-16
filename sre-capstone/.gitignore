@@ -1,0 +1,17 @@
+# Terraform
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+terraform/terraform.tfstate
+terraform/terraform.tfstate.backup
+
+# Secrets
+*.tfvars
+.env
+kubeconfig
+
+# Locust results
+docs/locust_results*.csv
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,189 @@
+# kube-prometheus-stack Helm values
+# Covers: Prometheus + Grafana + Alertmanager
+
+grafana:
+  enabled: true
+  adminPassword: "sre-capstone-2026"
+  
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+      - name: 'default'
+        orgId: 1
+        folder: 'SRE Capstone'
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/default
+
+  dashboards:
+    default:
+      online-boutique:
+        json: |
+          {
+            "title": "Online Boutique — Four Golden Signals",
+            "uid": "online-boutique-sre",
+            "panels": [],
+            "schemaVersion": 36
+          }
+
+  service:
+    type: NodePort
+    nodePort: 30001
+
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 7d
+    
+    # Scrape all pods with prometheus annotations
+    podMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorSelectorNilUsesHelmValues: false
+
+    additionalScrapeConfigs:
+    - job_name: 'online-boutique'
+      kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+          - boutique
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        target_label: __address__
+        regex: (.+)
+        replacement: $1
+
+    # Our custom alert rules
+    additionalAlertManagerConfigs:
+    - static_configs:
+      - targets:
+        - alertmanager-operated:9093
+
+alertmanager:
+  enabled: true
+  alertmanagerSpec:
+    retention: 120h
+  
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      group_by: ['alertname', 'namespace', 'severity']
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      receiver: 'default-receiver'
+      routes:
+      - match:
+          severity: critical
+        receiver: critical-receiver
+        group_wait: 10s
+        repeat_interval: 1h
+      - match:
+          severity: warning
+        receiver: warning-receiver
+        group_wait: 1m
+        repeat_interval: 4h
+    inhibit_rules:
+    - source_match:
+        severity: critical
+      target_match:
+        severity: warning
+      equal: ['alertname', 'namespace']
+    receivers:
+    - name: 'default-receiver'
+    - name: 'critical-receiver'
+    - name: 'warning-receiver'
+
+# Custom alert rules
+additionalPrometheusRulesMap:
+  sre-capstone-rules:
+    groups:
+    - name: online_boutique_alerts
+      interval: 30s
+      rules:
+      # SLO: Availability > 99%
+      - alert: FrontendDown
+        expr: up{job="online-boutique"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: "Frontend service is DOWN"
+          description: "Online Boutique frontend has been unreachable for > 1 minute. SLO breach imminent."
+
+      # SLO: Error rate < 1%
+      - alert: HighErrorRate
+        expr: |
+          rate(http_requests_total{status=~"5.."}[5m])
+          / rate(http_requests_total[5m]) * 100 > 1
+        for: 2m
+        labels:
+          severity: critical
+          slo: error_rate
+        annotations:
+          summary: "Error rate exceeds SLO threshold (1%)"
+          description: "Current error rate: {{ $value | printf \"%.2f\" }}%"
+
+      # Pod saturation
+      - alert: PodCPUSaturation
+        expr: |
+          sum(rate(container_cpu_usage_seconds_total{namespace="boutique"}[5m]))
+          by (pod) * 100 > 80
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod {{ $labels.pod }} CPU > 80%"
+          description: "CPU: {{ $value | printf \"%.1f\" }}%"
+
+      - alert: PodMemorySaturation
+        expr: |
+          container_memory_working_set_bytes{namespace="boutique"}
+          / container_spec_memory_limit_bytes{namespace="boutique"} * 100 > 85
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod {{ $labels.pod }} Memory > 85%"
+          description: "Memory: {{ $value | printf \"%.1f\" }}%"
+
+      # HPA at max replicas
+      - alert: HPAMaxReplicas
+        expr: |
+          kube_horizontalpodautoscaler_status_current_replicas
+          >= kube_horizontalpodautoscaler_spec_max_replicas
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HPA {{ $labels.horizontalpodautoscaler }} at max replicas"
+          description: "Auto-scaling limit reached — consider increasing maxReplicas."
+
+    - name: recording_rules
+      interval: 30s
+      rules:
+      - record: namespace:container_cpu_usage:rate5m
+        expr: |
+          sum by (namespace, pod) (
+            rate(container_cpu_usage_seconds_total{namespace="boutique"}[5m])
+          )
+      - record: namespace:container_memory_working_set:bytes
+        expr: |
+          sum by (namespace, pod) (
+            container_memory_working_set_bytes{namespace="boutique"}
+          )
+
+kubeStateMetrics:
+  enabled: true
+
+nodeExporter:
+  enabled: true
